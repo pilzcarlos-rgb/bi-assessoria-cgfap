@@ -55,6 +55,7 @@ ESTRATEGIAS = {
 
 PESSOAL = re.compile(r"(cpf|cns|noprof|nomeprof|noprofissional|dtnasc|nascimento)", re.I)
 CHAVE = os.environ.get("CHAVE_ANONIMIZACAO", "").encode()
+TENTATIVAS = 3
 
 
 def get(caminho, **params):
@@ -62,9 +63,9 @@ def get(caminho, **params):
     if params:
         url += "?" + urllib.parse.urlencode({k: v for k, v in params.items() if v is not None})
     erro = None
-    for tentativa in range(6):
+    for tentativa in range(TENTATIVAS):
         try:
-            with urllib.request.urlopen(urllib.request.Request(url, headers=CABECALHO), timeout=300) as r:
+            with urllib.request.urlopen(urllib.request.Request(url, headers=CABECALHO), timeout=180) as r:
                 corpo = r.read().decode("utf-8")
                 return json.loads(corpo) if corpo.strip() else None
         except urllib.error.HTTPError as e:
@@ -73,7 +74,7 @@ def get(caminho, **params):
                 break
         except Exception as e:  # noqa: BLE001
             erro = e
-        time.sleep(3 * (tentativa + 1))
+        time.sleep(2 * (tentativa + 1))
     raise RuntimeError(f"{url}: {erro}")
 
 
@@ -156,6 +157,11 @@ def gravar(alvo, dados):
     return True
 
 
+def sonda_varios(parcela, lista):
+    for ibge in lista.split(","):
+        sonda(parcela, ibge.strip())
+
+
 def sonda(parcela, ibge):
     """Baixa um município e guarda amostras legíveis, para conferir o formato."""
     SONDA.mkdir(parents=True, exist_ok=True)
@@ -168,12 +174,14 @@ def sonda(parcela, ibge):
     for po in sorted(mun["pos"]):
         saida["componentes"][po] = componentes(mun["processo"], po)
     for est in ESTRATEGIAS:
+        t = time.time()
         try:
             resp, comp = detalhar(parcela, mun, est)
         except Exception as e:  # noqa: BLE001
             saida["detalhes"][est] = {"erro": str(e)}
-            print(f"{est}: ERRO {e}")
+            print(f"{est}: ERRO {e} ({time.time() - t:.1f}s)", flush=True)
             continue
+        print(f"{est}: {time.time() - t:.1f}s", flush=True)
         regs = registros(resp)
         saida["detalhes"][est] = {
             "componente": comp,
@@ -206,8 +214,11 @@ def baixar(parcela, ufs, paralelo):
             except Exception as e:  # noqa: BLE001
                 return m["ibge"], est, None, str(e)
 
+        t0 = time.time()
         with cf.ThreadPoolExecutor(paralelo) as ex:
-            for ibge, est, regs, erro in ex.map(tarefa, [(m, e) for m in muns for e in ESTRATEGIAS]):
+            for n, (ibge, est, regs, erro) in enumerate(ex.map(tarefa, [(m, e) for m in muns for e in ESTRATEGIAS]), 1):
+                if n % 300 == 0:
+                    print(f"  {uf}: {n}/{len(muns) * len(ESTRATEGIAS)} em {time.time() - t0:.0f}s, falhas {len(falhas)}", flush=True)
                 if erro:
                     falhas.append(f"{ibge}/{est}: {erro}")
                     continue
@@ -232,7 +243,7 @@ def main():
     ap.add_argument("--paralelo", type=int, default=4)
     a = ap.parse_args()
     if a.sonda:
-        sonda(a.parcela, a.municipio)
+        sonda_varios(a.parcela, a.municipio)
     else:
         baixar(a.parcela, a.uf.split(",") if a.uf else UFS, a.paralelo)
 
