@@ -6,7 +6,7 @@ on:
   workflow_dispatch:
     inputs:
       modo:
-        description: "sonda (1 município) ou baixar (todos)"
+        description: "sonda (1 município), baixar (todos) ou repescar (tenta de novo o que falhou)"
         default: "sonda"
       parcelas:
         description: "Parcelas AAAAMM separadas por vírgula"
@@ -68,6 +68,8 @@ jobs:
         run: |
           if [ "${{ github.event.inputs.modo }}" = "sonda" ]; then
             python pipeline/baixar_validacao.py --sonda --parcela "${{ matrix.parcela }}" --municipio "${{ github.event.inputs.municipio }}"
+          elif [ "${{ github.event.inputs.modo }}" = "repescar" ]; then
+            python pipeline/baixar_validacao.py --repescar --parcela "${{ matrix.parcela }}" --uf "${{ matrix.uf }}"
           else
             python pipeline/baixar_validacao.py --parcela "${{ matrix.parcela }}" --uf "${{ matrix.uf }}"
           fi

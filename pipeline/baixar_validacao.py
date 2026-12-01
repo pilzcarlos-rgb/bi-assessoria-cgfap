@@ -18,6 +18,7 @@ Fonte: https://relatorioaps-prd.saude.gov.br (API pública usada pelo próprio s
 O ambiente do Claude não alcança essa API; rode no GitHub Actions.
 """
 import argparse
+import collections
 import concurrent.futures as cf
 import gzip
 import hashlib
@@ -133,7 +134,7 @@ def componentes(processo, po):
     return _cache_comp[chave]
 
 
-def detalhar(parcela, mun, estrategia):
+def detalhar(parcela, mun, estrategia, tentativas=None):
     po, codigos = ESTRATEGIAS[estrategia]
     if po not in mun["pos"]:
         return None, "sem plano orçamentário"
@@ -147,7 +148,7 @@ def detalhar(parcela, mun, estrategia):
                   coProcessoValidacao=comp.get("coProcessoValidacao"), coPlanoOrcamentario=po)
     # a eSB 40h responde HTTP 500 no detalhamento público (dez/2026): uma tentativa só
     return get("/financiamento/pagamento/municipio/relatorio-detalhado",
-               _tentativas=1 if estrategia == "esb40" else None, **params), comp
+               _tentativas=tentativas or (1 if estrategia == "esb40" else None), **params), comp
 
 
 def gravar(alvo, dados):
@@ -239,6 +240,43 @@ def baixar(parcela, ufs, paralelo, forcar=False):
         gravar(DESTINO / parcela / "_resumo" / f"{uf}.json.gz", {k: v for k, v in resumo.items() if k.startswith(uf + "/")})
 
 
+def repescar(parcela, ufs, paralelo):
+    """Tenta de novo o que falhou (em geral a eSB 40h, que responde HTTP 500 de forma intermitente)."""
+    for uf in ufs:
+        alvo_f = DESTINO / parcela / "_falhas" / f"{uf}.json.gz"
+        if not alvo_f.exists():
+            continue
+        falhas = json.loads(gzip.decompress(alvo_f.read_bytes()))
+        pend = [(f.split("/")[0], f.split("/")[1].split(":")[0]) for f in falhas]
+        muns = {m["ibge"]: m for m in municipios_da_parcela(parcela, uf)}
+        novos = collections.defaultdict(dict)
+        resta = []
+
+        def tarefa(args):
+            ibge, est = args
+            try:
+                resp, _ = detalhar(parcela, muns[ibge], est, tentativas=3)
+                return ibge, est, registros(resp), None
+            except Exception as e:  # noqa: BLE001
+                return ibge, est, None, str(e)
+
+        with cf.ThreadPoolExecutor(paralelo) as ex:
+            for ibge, est, regs, erro in ex.map(tarefa, [x for x in pend if x[0] in muns]):
+                if erro:
+                    resta.append(f"{ibge}/{est}: {erro}")
+                    continue
+                for nome, lista in (regs or {}).items():
+                    novos[est].setdefault(nome, []).extend(limpar(r) if isinstance(r, dict) else r for r in lista)
+        for est, listas in novos.items():
+            alvo = DESTINO / parcela / est / f"{uf}.json.gz"
+            d = json.loads(gzip.decompress(alvo.read_bytes())) if alvo.exists() else {"parcela": parcela, "uf": uf, "listas": {}}
+            for nome, lista in listas.items():
+                d["listas"].setdefault(nome, []).extend(lista)
+            gravar(alvo, d)
+        gravar(alvo_f, resta)
+        print(f"{parcela} UF {uf}: repescados {len(pend) - len(resta)} de {len(pend)}", flush=True)
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--sonda", action="store_true")
@@ -247,9 +285,12 @@ def main():
     ap.add_argument("--uf", default="")
     ap.add_argument("--paralelo", type=int, default=4)
     ap.add_argument("--forcar", action="store_true")
+    ap.add_argument("--repescar", action="store_true")
     a = ap.parse_args()
     if a.sonda:
         sonda_varios(a.parcela, a.municipio)
+    elif a.repescar:
+        repescar(a.parcela, a.uf.split(",") if a.uf else UFS, a.paralelo)
     else:
         baixar(a.parcela, a.uf.split(",") if a.uf else UFS, a.paralelo, a.forcar)
 
