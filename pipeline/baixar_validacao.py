@@ -58,12 +58,12 @@ CHAVE = os.environ.get("CHAVE_ANONIMIZACAO", "").encode()
 TENTATIVAS = 3
 
 
-def get(caminho, **params):
+def get(caminho, _tentativas=None, **params):
     url = f"{API}{caminho}"
     if params:
         url += "?" + urllib.parse.urlencode({k: v for k, v in params.items() if v is not None})
     erro = None
-    for tentativa in range(TENTATIVAS):
+    for tentativa in range(_tentativas or TENTATIVAS):
         try:
             with urllib.request.urlopen(urllib.request.Request(url, headers=CABECALHO), timeout=180) as r:
                 corpo = r.read().decode("utf-8")
@@ -145,7 +145,9 @@ def detalhar(parcela, mun, estrategia):
                   coComponentePagamento=comp["coComponentePagamento"], coProcesso=mun["processo"],
                   coProcessoPagamento=comp.get("coProcessoPagamento"),
                   coProcessoValidacao=comp.get("coProcessoValidacao"), coPlanoOrcamentario=po)
-    return get("/financiamento/pagamento/municipio/relatorio-detalhado", **params), comp
+    # a eSB 40h responde HTTP 500 no detalhamento público (dez/2026): uma tentativa só
+    return get("/financiamento/pagamento/municipio/relatorio-detalhado",
+               _tentativas=1 if estrategia == "esb40" else None, **params), comp
 
 
 def gravar(alvo, dados):
@@ -193,9 +195,12 @@ def sonda(parcela, ibge):
     (SONDA / f"sonda_{ibge}_{parcela}.json").write_text(json.dumps(saida, ensure_ascii=False, indent=1, default=str))
 
 
-def baixar(parcela, ufs, paralelo):
+def baixar(parcela, ufs, paralelo, forcar=False):
     resumo = {}
     for uf in ufs:
+        if not forcar and all((DESTINO / parcela / est / f"{uf}.json.gz").exists() for est in ESTRATEGIAS):
+            print(f"{parcela} UF {uf}: já baixada")
+            continue
         muns = municipios_da_parcela(parcela, uf)
         if not muns:
             print(f"{parcela} UF {uf}: parcela sem dados")
@@ -231,7 +236,7 @@ def baixar(parcela, ufs, paralelo):
         print(f"{parcela} UF {uf}: {len(muns)} municípios, falhas {len(falhas)}", flush=True)
         if falhas:
             gravar(DESTINO / parcela / "_falhas" / f"{uf}.json.gz", falhas)
-    gravar(DESTINO / parcela / "_resumo.json.gz", resumo)
+        gravar(DESTINO / parcela / "_resumo" / f"{uf}.json.gz", {k: v for k, v in resumo.items() if k.startswith(uf + "/")})
 
 
 def main():
@@ -241,11 +246,12 @@ def main():
     ap.add_argument("--parcela", default="202503")
     ap.add_argument("--uf", default="")
     ap.add_argument("--paralelo", type=int, default=4)
+    ap.add_argument("--forcar", action="store_true")
     a = ap.parse_args()
     if a.sonda:
         sonda_varios(a.parcela, a.municipio)
     else:
-        baixar(a.parcela, a.uf.split(",") if a.uf else UFS, a.paralelo)
+        baixar(a.parcela, a.uf.split(",") if a.uf else UFS, a.paralelo, a.forcar)
 
 
 if __name__ == "__main__":
