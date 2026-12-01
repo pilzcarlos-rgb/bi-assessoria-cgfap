@@ -1,0 +1,68 @@
+# Baixa do e-Gestor APS o relatório detalhado de validação do pagamento (equipe a equipe)
+# das seis estratégias do diagnóstico de suspensões. Só roda por disparo manual.
+name: Baixar validação do pagamento (e-Gestor)
+
+on:
+  workflow_dispatch:
+    inputs:
+      modo:
+        description: "sonda (1 município) ou baixar (todos)"
+        default: "sonda"
+      parcelas:
+        description: "Parcelas AAAAMM separadas por vírgula"
+        default: "202503"
+      uf:
+        description: "Códigos IBGE de UF separados por vírgula (vazio = todas)"
+        default: ""
+      municipio:
+        description: "Município da sonda (IBGE 6 dígitos)"
+        default: "355030"
+
+permissions:
+  contents: write
+
+concurrency:
+  group: baixar-validacao
+  cancel-in-progress: false
+
+jobs:
+  preparar:
+    runs-on: ubuntu-latest
+    outputs:
+      parcelas: ${{ steps.p.outputs.lista }}
+    steps:
+      - id: p
+        run: echo "lista=$(echo '${{ github.event.inputs.parcelas }}' | python3 -c 'import sys,json;print(json.dumps([x.strip() for x in sys.stdin.read().split(",") if x.strip()]))')" >> "$GITHUB_OUTPUT"
+
+  baixar:
+    needs: preparar
+    runs-on: ubuntu-latest
+    timeout-minutes: 340
+    strategy:
+      fail-fast: false
+      max-parallel: 3
+      matrix:
+        parcela: ${{ fromJson(needs.preparar.outputs.parcelas) }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Baixar
+        env:
+          CHAVE_ANONIMIZACAO: ${{ secrets.CHAVE_ANONIMIZACAO }}
+        run: |
+          if [ "${{ github.event.inputs.modo }}" = "sonda" ]; then
+            python pipeline/baixar_validacao.py --sonda --parcela "${{ matrix.parcela }}" --municipio "${{ github.event.inputs.municipio }}"
+          else
+            python pipeline/baixar_validacao.py --parcela "${{ matrix.parcela }}" --uf "${{ github.event.inputs.uf }}"
+          fi
+      - name: Gravar
+        run: |
+          git config user.name "atualizacao-automatica"
+          git config user.email "actions@users.noreply.github.com"
+          mkdir -p bases/validacao pipeline/sonda
+          git add bases/validacao pipeline/sonda
+          git diff --cached --quiet && exit 0
+          git commit -m "Validação do pagamento: parcela ${{ matrix.parcela }} (${{ github.event.inputs.modo }})"
+          for i in 1 2 3 4 5; do git pull --rebase && git push && break; sleep $((i*7)); done
