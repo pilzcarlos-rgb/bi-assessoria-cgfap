@@ -98,7 +98,16 @@ def registros(resposta):
     if isinstance(resposta, list):
         return {"registros": resposta}
     listas = {k: v for k, v in resposta.items() if isinstance(v, list)}
+    # eMulti: as listas vêm dentro de "validacoes" (equipes, vínculos, carga horária e CBO)
+    for k, v in resposta.items():
+        if isinstance(v, dict):
+            for k2, v2 in v.items():
+                if isinstance(v2, list):
+                    listas[k2 if k2 not in listas else f"{k}_{k2}"] = v2
     escalares = {k: v for k, v in resposta.items() if not isinstance(v, (list, dict))}
+    for k, v in resposta.items():
+        if isinstance(v, dict) and not any(isinstance(x, list) for x in v.values()):
+            escalares.update({f"{k}_{k2}": v2 for k2, v2 in v.items() if not isinstance(v2, (list, dict))})
     if escalares:
         listas["_resumo"] = [escalares]
     return listas
